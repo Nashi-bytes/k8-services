@@ -1,0 +1,183 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-sender-config
+  namespace: default
+data:
+  RABBITMQ_HOST: "10.194.80.166"
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USERNAME: "myuser"
+  K8S_WATCH_ENABLED: "true"
+  K8S_WATCH_NAMESPACE: "velero"
+  REDIS_ENABLED: "false"
+  K8S_CLUSTER_ID: "production-cluster"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rabbitmq-sender-secret
+  namespace: default
+type: Opaque
+stringData:
+  RABBITMQ_PASSWORD: "mypassword"
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8s-event-relay-sa
+  namespace: default
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: velero-watcher-role
+rules:
+  - apiGroups: ["velero.io"]
+    resources: ["backups", "restores", "schedules", "backupstoragelocations"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: velero-watcher-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: velero-watcher-role
+subjects:
+  - kind: ServiceAccount
+    name: k8s-event-relay-sa
+    namespace: default
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8s-event-relay-agent
+  namespace: default
+  labels:
+    app: k8s-event-relay-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: k8s-event-relay-agent
+  template:
+    metadata:
+      labels:
+        app: k8s-event-relay-agent
+    spec:
+      serviceAccountName: k8s-event-relay-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: k8s-event-relay-agent
+          image: nashihub/hackfest:hello-rabbitmq-sender-latest
+          imagePullPolicy: Always
+
+          ports:
+            - containerPort: 8080
+              name: http
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop:
+                - ALL
+
+          env:
+            - name: RABBITMQ_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: RABBITMQ_HOST
+            - name: RABBITMQ_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: RABBITMQ_PORT
+            - name: RABBITMQ_USERNAME
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: RABBITMQ_USERNAME
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-sender-secret
+                  key: RABBITMQ_PASSWORD
+            - name: REDIS_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: REDIS_ENABLED
+            - name: K8S_WATCH_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: K8S_WATCH_ENABLED
+            - name: K8S_WATCH_NAMESPACE
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: K8S_WATCH_NAMESPACE
+            - name: K8S_CLUSTER_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-sender-config
+                  key: K8S_CLUSTER_ID
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:ActiveProcessorCount=2 -XX:CICompilerCount=2"
+
+          resources:
+            requests:
+              memory: "384Mi"
+              cpu: "200m"
+            limits:
+              memory: "768Mi"
+              cpu: "500m"
+
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8s-event-relay-agent
+  namespace: default
+spec:
+  selector:
+    app: k8s-event-relay-agent
+  ports:
+    - port: 8080
+      targetPort: 8080
+      name: http
+  type: ClusterIP

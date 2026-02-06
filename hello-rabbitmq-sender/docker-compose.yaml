@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  hello-rabbitmq-sender:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: hello-rabbitmq-sender:1.0.0
+    container_name: hello-rabbitmq-sender
+    ports:
+      - "8080:8080"
+    environment:
+      - RABBITMQ_HOST=10.194.80.166
+      - RABBITMQ_PORT=5672
+      - RABBITMQ_USERNAME=guest
+      - RABBITMQ_PASSWORD=guest
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 40s
+
